@@ -448,6 +448,258 @@ voiceWs.current = new WebSocket('ws://localhost:8001/ws/voice')
 - **Python-dotenv** - Gestión de variables de entorno
 - **Pydantic** - Validación de datos
 
+## 🏛️ Arquitectura Interna
+
+### 📋 Clases Principales
+
+#### **Frontend**
+
+**`ChatInterface`** (`frontend/src/components/ChatInterface.jsx`)
+- Componente principal de React
+- Gestiona **dos conexiones WebSocket** simultáneas (texto y voz)
+- Genera `user_id` único en cada carga: `user_${timestamp}_${random}`
+- Coordina el estado de ambos modos (solo uno activo a la vez)
+
+#### **Backend - Modo Texto (Puerto 8000)**
+
+**1. `PersistentChatManager`** (`backend/assistant_websocket.py:30-142`)
+```python
+class PersistentChatManager:
+    def __init__(self):
+        self.assistant = ProductionAssistant()  # Crea el asistente
+        self.active_connections = {}  # WebSocket connections
+
+    async def connect(self, websocket, user_id)
+    async def send_to_assistant(self, user_id, message)
+    def cleanup_user_session(self, user_id)
+```
+**Responsabilidad:** Gestiona conexiones WebSocket y coordina operaciones de chat
+
+**2. `ProductionAssistant`** (`backend/call_agent.py:25-341`)
+```python
+class ProductionAssistant:
+    def __init__(self):
+        self.agent_id = os.getenv("AZURE_AGENT_ID")
+        self.user_threads = {}  # user_id → thread_id
+
+    def create_session(self, user_id, persistent=False)
+    def send_message(self, thread_id, message)
+    def cleanup_thread(self, thread_id, user_id)
+```
+**Responsabilidad:** Interactúa directamente con Azure AI Agent
+
+#### **Backend - Modo Voz (Puerto 8001)**
+
+**3. `VoiceConnectionManager`** (`backend/voice_websocket.py:38-163`)
+```python
+class VoiceConnectionManager:
+    def __init__(self, agent_id):
+        self.agent_id = agent_id  # Mismo ID que modo texto
+        self.active_sessions = {}  # user_id → (websocket, voice_manager)
+
+    async def start_session(self, websocket, user_id)
+    def send_audio(self, user_id, audio_data)
+    def stop_session(self, user_id)
+```
+**Responsabilidad:** Gestiona sesiones de voz WebSocket
+
+**4. `VoiceManager`** (`backend/voice_manager.py`)
+- Se crea una instancia **por cada usuario** en modo voz
+- Responsabilidad: Conecta con Azure Voice Live API y procesa audio
+
+### 🔄 Flujo de Conexión y Comunicación
+
+#### **Modo Texto - Inicialización**
+
+```
+1. ChatInterface (React)
+   └─ connectWebSocket() (línea 43)
+      └─ new WebSocket('ws://localhost:8000/ws/chat')
+          ↓
+2. Backend FastAPI
+   └─ @app.websocket("/ws/chat") (assistant_websocket.py:175)
+      └─ await websocket.accept()
+      └─ Recibe {"type": "init", "user_id": "user_xxx"}
+          ↓
+3. PersistentChatManager
+   └─ connect(websocket, user_id) (línea 49)
+      └─ self.assistant.create_session(user_id, persistent=True)
+          ↓
+4. ProductionAssistant
+   └─ create_session() (call_agent.py:145)
+      └─ client = self._get_client()
+      └─ thread = client.agents.create_thread()
+      └─ self.user_threads[user_id] = thread_id
+          ↓
+5. Frontend recibe
+   └─ {"type": "session_ready", "thread_id": "..."}
+```
+
+#### **Modo Texto - Envío de Mensaje**
+
+```
+1. Frontend
+   └─ handleSendMessage() (ChatInterface.jsx:160)
+      └─ ws.send({"type": "message", "message": "..."})
+          ↓
+2. Backend WebSocket
+   └─ if message_type == "message" (assistant_websocket.py:289)
+      └─ chat_manager.send_to_assistant(user_id, message)
+          ↓
+3. PersistentChatManager
+   └─ send_to_assistant() (línea 90)
+      └─ thread_id = self.assistant.user_threads[user_id]
+      └─ response = self.assistant.send_message(thread_id, message)
+          ↓
+4. ProductionAssistant
+   └─ send_message() (call_agent.py:195)
+      └─ client.agents.create_message(thread_id, "user", message)
+      └─ run = client.agents.create_run(thread_id, agent_id)
+      └─ [Espera respuesta de Azure AI]
+      └─ return assistant_response
+          ↓
+5. Frontend recibe
+   └─ {"type": "bot_message", "message": "..."}
+```
+
+#### **Modo Voz - Inicialización**
+
+```
+1. Frontend
+   └─ handleMicrophoneClick() (ChatInterface.jsx:380)
+      └─ connectVoiceWebSocket()
+      └─ new WebSocket('ws://localhost:8001/ws/voice')
+          ↓
+2. Backend Voice
+   └─ @app.websocket("/ws/voice") (voice_websocket.py:197)
+      └─ await websocket.accept()
+      └─ Recibe {"type": "init_voice", "user_id": "..."}
+          ↓
+3. VoiceConnectionManager
+   └─ start_session(websocket, user_id) (línea 58)
+      └─ voice_manager = VoiceManager(agent_id=self.agent_id)
+      └─ voice_manager.on_user_transcript = callback
+      └─ session_id = voice_manager.start()
+      └─ self.active_sessions[user_id] = (websocket, voice_manager)
+          ↓
+4. Frontend recibe
+   └─ {"type": "voice_session_ready", "session_id": "..."}
+```
+
+#### **Modo Voz - Streaming de Audio**
+
+```
+1. Frontend
+   └─ processor.onaudioprocess (ChatInterface.jsx:315)
+      └─ Convierte Float32 → Int16 (PCM 16-bit)
+      └─ voiceWs.send(int16Data.buffer)  ← Datos binarios
+          ↓
+2. Backend Voice WebSocket
+   └─ elif "bytes" in message (voice_websocket.py:294)
+      └─ voice_manager.send_audio(user_id, audio_data)
+          ↓
+3. VoiceConnectionManager
+   └─ send_audio() (línea 126)
+      └─ voice_manager.send_audio(audio_data)
+          ↓
+4. VoiceManager
+   └─ Envía a Azure Voice Live API
+   └─ Azure procesa y retorna callbacks:
+      ├─ Transcripción del usuario
+      ├─ Respuesta de texto del agente
+      └─ Audio TTS del agente
+          ↓
+5. Frontend recibe eventos
+   ├─ {"type": "user_transcript", "text": "..."}
+   ├─ {"type": "agent_text", "text": "..."}
+   └─ {"type": "agent_transcript", "text": "..."}
+```
+
+### 🔗 Diagrama de Relaciones
+
+```
+┌─────────────────────────────────────────┐
+│        ChatInterface (React)             │
+│  frontend/src/components/ChatInterface.jsx│
+└───────────────┬─────────────────────────┘
+                │
+        ┌───────┴───────┐
+        │               │
+        ▼               ▼
+┌───────────────┐   ┌───────────────┐
+│ ws.current    │   │ voiceWs.current│
+│ (Modo Texto)  │   │ (Modo Voz)    │
+└───────┬───────┘   └───────┬───────┘
+        │                   │
+        ▼                   ▼
+┌────────────────────┐  ┌─────────────────────┐
+│ PersistentChat     │  │ VoiceConnection     │
+│ Manager            │  │ Manager             │
+│ (Puerto 8000)      │  │ (Puerto 8001)       │
+└────────┬───────────┘  └────────┬────────────┘
+         │                       │
+         ▼                       ▼
+┌────────────────────┐  ┌─────────────────────┐
+│ Production         │  │ VoiceManager        │
+│ Assistant          │  │ (por usuario)       │
+└────────┬───────────┘  └────────┬────────────┘
+         │                       │
+         ▼                       ▼
+┌────────────────────┐  ┌─────────────────────┐
+│ Azure AI Agent     │  │ Azure Voice Live    │
+│ (AZURE_AGENT_ID)   │  │ API                 │
+└────────────────────┘  └─────────────────────┘
+         │                       │
+         └───────────┬───────────┘
+                     │
+                     ▼
+          ⚠️ MISMO AZURE_AGENT_ID
+          (Mantiene coherencia conversacional)
+```
+
+### 📦 Instanciación de Clases
+
+#### **Backend Texto**
+```python
+# assistant_websocket.py:145
+chat_manager = PersistentChatManager()  # ← INSTANCIA GLOBAL
+    ↓
+# Internamente (línea 40):
+self.assistant = ProductionAssistant()  # ← CREA ProductionAssistant
+```
+
+#### **Backend Voz**
+```python
+# voice_websocket.py:173
+AGENT_ID = os.getenv("AZURE_AGENT_ID")  # ← Mismo ID que texto
+voice_manager = VoiceConnectionManager(agent_id=AGENT_ID)  # ← INSTANCIA GLOBAL
+    ↓
+# Para cada sesión (línea 74):
+voice_manager = VoiceManager(agent_id=self.agent_id)  # ← Por usuario
+```
+
+### 🔑 Puntos Clave de Diseño
+
+1. **Dos servidores independientes** pero coordinados:
+   - Puerto 8000: Modo texto (WebSocket + Azure AI Agent)
+   - Puerto 8001: Modo voz (WebSocket + Azure Voice Live)
+
+2. **Mismo `AZURE_AGENT_ID`** para ambos modos:
+   - Garantiza coherencia conversacional
+   - El agente mantiene contexto entre modos
+
+3. **Sesiones persistentes** en memoria:
+   - `ProductionAssistant.user_threads` mapea `user_id` → `thread_id`
+   - ⚠️ Producción requiere base de datos (se pierde al reiniciar)
+
+4. **Un solo modo activo** a la vez:
+   - Frontend desactiva texto cuando voz está activo
+   - Los mensajes se muestran en la misma interfaz de chat
+
+5. **Callbacks asíncronos** en modo voz:
+   - `VoiceManager` usa callbacks para eventos en tiempo real
+   - Transcripciones y respuestas se envían al frontend vía WebSocket
+
 ## 📝 Scripts Disponibles
 
 ### Frontend
@@ -467,6 +719,20 @@ python assistant_websocket.py
 # Sin Azure AI (básico)
 python main.py
 ```
+
+## ☁️ Despliegue a Azure Cloud
+
+Para desplegar SIKA AI Assistant a Azure en producción, consulta la guía completa:
+
+📘 **[AZURE_DEPLOYMENT.md](./AZURE_DEPLOYMENT.md)** - Guía completa de despliegue a Azure
+
+La guía incluye:
+- ✅ Arquitectura con Azure Container Apps (recomendado)
+- ✅ Dockerfiles listos para usar
+- ✅ Scripts de despliegue con Azure CLI
+- ✅ Estimación de costos (~$50-85/mes)
+- ✅ CI/CD con GitHub Actions
+- ✅ Monitoreo y troubleshooting
 
 ## 🔜 Próximas Funcionalidades
 
