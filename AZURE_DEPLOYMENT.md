@@ -130,7 +130,12 @@ RUN npm ci --only=production
 # Copiar código fuente
 COPY . .
 
+# Copiar archivo de producción como .env
+# Vite leerá automáticamente .env.production durante npm run build
+COPY .env.production .env.production
+
 # Build de producción
+# Vite incluirá las variables VITE_* en el bundle
 RUN npm run build
 
 # ===== PRODUCTION STAGE =====
@@ -728,13 +733,58 @@ BACKEND_VOICE_URL=$(az containerapp show \
 echo "Backend Voz URL: https://$BACKEND_VOICE_URL"
 ```
 
-### Paso 8: Actualizar Frontend con URLs de Producción
+### Paso 8: Configurar URLs Dinámicas del Frontend
 
-**frontend/.env.production**:
-```env
-VITE_WS_TEXT_URL=wss://BACKEND_TEXT_URL/ws/chat
-VITE_WS_VOICE_URL=wss://BACKEND_VOICE_URL/ws/voice
+Después de desplegar los backends, necesitas actualizar las URLs en el frontend.
+
+#### 8.1. Obtener URLs de los Backends
+
+```bash
+# Obtener URL del backend texto
+BACKEND_TEXT_URL=$(az containerapp show \
+  --name backend-text \
+  --resource-group $RESOURCE_GROUP \
+  --query properties.configuration.ingress.fqdn \
+  --output tsv)
+
+# Obtener URL del backend voz
+BACKEND_VOICE_URL=$(az containerapp show \
+  --name backend-voice \
+  --resource-group $RESOURCE_GROUP \
+  --query properties.configuration.ingress.fqdn \
+  --output tsv)
+
+# Mostrar URLs
+echo "📍 URL Backend Texto: https://$BACKEND_TEXT_URL"
+echo "📍 URL Backend Voz: https://$BACKEND_VOICE_URL"
 ```
+
+#### 8.2. Actualizar archivo de producción
+
+**Editar `frontend/.env.production`** con las URLs reales:
+
+```bash
+# ===== PRODUCCIÓN - AZURE CLOUD =====
+# URLs reales obtenidas de Azure Container Apps
+
+# Backend de Texto (WebSocket seguro con wss://)
+VITE_WS_TEXT_URL=wss://backend-text.YOUR-REGION.azurecontainerapps.io/ws/chat
+
+# Backend de Voz (WebSocket seguro con wss://)
+VITE_WS_VOICE_URL=wss://backend-voice.YOUR-REGION.azurecontainerapps.io/ws/voice
+```
+
+**Ejemplo con URLs reales:**
+```bash
+# Si tus Container Apps están en eastus, las URLs serían:
+VITE_WS_TEXT_URL=wss://backend-text.eastus.azurecontainerapps.io/ws/chat
+VITE_WS_VOICE_URL=wss://backend-voice.eastus.azurecontainerapps.io/ws/voice
+```
+
+**⚠️ IMPORTANTE:**
+- Usar **`wss://`** (WebSocket Secure) en producción, NO `ws://`
+- Azure Container Apps proporciona SSL/TLS automáticamente
+- Las URLs siguen el formato: `NOMBRE.REGION.azurecontainerapps.io`
 
 ### Paso 9: Crear Container App - Frontend
 

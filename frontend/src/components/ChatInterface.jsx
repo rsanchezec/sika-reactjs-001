@@ -1,6 +1,19 @@
 import { useState, useEffect, useRef } from 'react'
 import './ChatInterface.css'
 
+// ===== CONFIGURACIÓN DE URLs =====
+// Obtener URLs de WebSocket desde variables de entorno
+// En desarrollo usa .env.development, en producción usa .env.production
+const WS_TEXT_URL = import.meta.env.VITE_WS_TEXT_URL || 'ws://localhost:8000/ws/chat'
+const WS_VOICE_URL = import.meta.env.VITE_WS_VOICE_URL || 'ws://localhost:8001/ws/voice'
+
+// Log de configuración (solo en desarrollo)
+if (import.meta.env.DEV) {
+  console.log('🔧 Configuración WebSocket:')
+  console.log('  - Texto:', WS_TEXT_URL)
+  console.log('  - Voz:', WS_VOICE_URL)
+}
+
 function ChatInterface() {
   const [messages, setMessages] = useState([])
   const [inputText, setInputText] = useState('')
@@ -42,8 +55,8 @@ function ChatInterface() {
 
   const connectWebSocket = () => {
     try {
-      // Conectar al servidor WebSocket
-      ws.current = new WebSocket('ws://localhost:8000/ws/chat')
+      // Conectar al servidor WebSocket usando URL de entorno
+      ws.current = new WebSocket(WS_TEXT_URL)
 
       ws.current.onopen = () => {
         console.log('✅ Conectado al servidor WebSocket')
@@ -210,7 +223,8 @@ function ChatInterface() {
 
   const connectVoiceWebSocket = () => {
     try {
-      voiceWs.current = new WebSocket('ws://localhost:8001/ws/voice')
+      // Conectar al servidor de voz usando URL de entorno
+      voiceWs.current = new WebSocket(WS_VOICE_URL)
 
       voiceWs.current.onopen = () => {
         console.log('✅ Conectado al servidor de voz')

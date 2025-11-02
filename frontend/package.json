@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check-env": "node check-env.js",
+    "check-env:dev": "node check-env.js development",
+    "check-env:prod": "node check-env.js production"
   },
   "dependencies": {
     "react": "^18.3.1",

@@ -246,15 +246,22 @@ AZURE_VOICELIVE_API_VERSION=2025-10-01
 
 ### Frontend
 
-Para cambiar las URLs de los backends, edita `frontend/src/components/ChatInterface.jsx`:
+Las URLs de los backends se configuran mediante variables de entorno:
 
-```javascript
-// WebSocket para modo texto (línea ~38)
-ws.current = new WebSocket('ws://localhost:8000/ws/chat')
-
-// WebSocket para modo voz (línea ~213)
-voiceWs.current = new WebSocket('ws://localhost:8001/ws/voice')
+**Desarrollo Local** (`.env.development`):
+```bash
+VITE_WS_TEXT_URL=ws://localhost:8000/ws/chat
+VITE_WS_VOICE_URL=ws://localhost:8001/ws/voice
 ```
+
+**Producción** (`.env.production`):
+```bash
+# Reemplazar con las URLs reales de Azure Container Apps
+VITE_WS_TEXT_URL=wss://backend-text.eastus.azurecontainerapps.io/ws/chat
+VITE_WS_VOICE_URL=wss://backend-voice.eastus.azurecontainerapps.io/ws/voice
+```
+
+**Nota:** En desarrollo usa `ws://` (sin SSL), en producción usa `wss://` (con SSL)
 
 ## 📡 Protocolo WebSocket
 

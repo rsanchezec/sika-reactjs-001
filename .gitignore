@@ -34,11 +34,19 @@ dist-ssr/
 *.local
 
 # Environment variables
+# Ignorar archivos con credenciales reales
 .env
 .env.local
-.env.development.local
-.env.test.local
-.env.production.local
+*.local
+
+# PERMITIR archivos de configuración con placeholders
+# Estos archivos SÍ se suben a git porque NO contienen credenciales reales
+# !.env.example
+# !.env.development
+# !.env.production
+
+# Nota: Los archivos .env.example, .env.development y .env.production
+# contienen solo placeholders y deben estar en git para facilitar deployment
 
 # IDE
 .vscode/
